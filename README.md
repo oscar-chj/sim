@@ -1,62 +1,317 @@
 # sim
 
-A framework for the Self-Improvement Memory loop (arXiv 2611.18856, section 3). An agent uses it to record the corrections its owner makes, to propose one edit to its own rules per round, and to measure whether each edit stopped the corrections it predicted.
+sim is a framework for the Self-Improvement Memory loop from [arXiv 2611.18856](https://arxiv.org/abs/2611.18856), section 3. An agent logs the corrections its owner makes. Each round, it proposes one edit to its own rules. Later, it checks whether that edit stopped the corrections it predicted.
 
-This repo holds only the code and the templates. The memory and the rules live in a separate data repo that you keep private.
+## How it works
+
+1. **Correct.** The owner corrects the agent. The agent runs `correct` with a root cause, a short name for the mistake.
+2. **Round.** When corrections build up, `start` prints `ROUND DUE`. The agent reads the memory, proposes candidate edits, and selects at most one.
+3. **Deploy.** `deploy` writes the selected edit to `rules.md`, copies the rules into the install folders, and records the prediction. `reject` records a round with no edit instead.
+4. **Judge.** After `WINDOW` completed sessions, `observe` counts the corrections for the root cause in the sessions before and after the edit. `WINDOW` is 3 in `sim.py`. You record whether the prediction held with `observe --held`.
+
+A session counts as completed once its last event (start, correction, or round) is older than `SIM_IDLE_HOURS`, which defaults to 12. The session that deployed an edit never counts in its own windows.
+
+Only one edit can be pending at a time. `deploy` and `reject` refuse to run until `observe` records the pending edit.
 
 ## What is in this repo
 
-- `sim.py`: the commands. It is the only writer of the data files.
+- `sim.py`: the command-line tool. It is the only program that writes the data files.
 - `protocol.md`: the loop instructions the agent reads. `install` copies it to each install folder as `sim.md`.
-- `rules.example.md`: the template for the rules file. It has no rules.
+- `rules.example.md`: a template for the rules file. It has no rules.
+- `.githooks/`: git hooks. `pre-commit` compiles `sim.py`. `post-commit` pushes each commit.
+- `.gitignore`: keeps data files out of this repo.
+- `LICENSE`: MIT license.
 
-## Environment variable
+The system uses two folders:
 
-- `SIM_DATA`: the folder of your data repo. Required. `sim.py` exits with an error if it is unset or is not an existing folder.
+- **Framework** (this repo): code and templates. It holds no data.
+- **Data repo** (yours): `rules.md`, `memory.json`, and `feedback.jsonl`. Keep it private. `SIM_DATA` points to it.
 
-Two optional switches:
+## Requirements
 
-- `SIM_NO_GIT=1`: skip the git pull, commit, and push that run in the data repo.
-- `SIM_NO_INSTALL=1`: skip copying files into the install folders.
-- `SIM_INSTALL_DIR`: the folders `install` copies into, separated by `;` on Windows or `:` elsewhere. Unset means `~/.kiro/steering`. Each folder's parent must exist, or `sim.py` warns and skips it. Example: `$HOME\.kiro\steering;$HOME\.claude\sim`. `sim.py` only copies the files; the target harness must read `sim.md` and `sim-rules.md`, for example by referencing them from its global instructions file.
+- **Python 3.7 or later.** `sim.py` calls `subprocess.run(..., capture_output=True, text=True)`, which needs 3.7. Tested on Windows with Python 3.14 only.
+- **git** on your PATH.
+- **An agent harness** that can run shell commands and load a global instructions file.
 
-## Commands
-
-Run them as `python "$HOME/.sim/sim.py" <command>`.
-
-- `start`: record a session, pull the data repo, and print whether a round is due.
-- `correct`: log one correction from the owner, with a root cause.
-- `status`: print the pending edit, the round state, and the known root causes.
-- `show`: print the full memory, the current rules, and the status.
-- `observe`: measure the pending edit against the sessions before and after it.
-- `deploy`: apply one rule edit to `rules.md` and record it.
-- `reject`: record a round in which no edit was accepted.
-- `install`: copy `protocol.md` and `rules.md` into each folder in `SIM_INSTALL_DIR` (default `~/.kiro/steering`) as `sim.md` and `sim-rules.md`.
+On Linux and macOS, the `python` command may not exist. Use `python3` there. The examples below use `python`.
 
 ## Setup
 
-1. Clone this repo to a folder, for example `C:\Users\<you>\GitHub Repositories\Personal Projects\sim`.
-2. Link it at `%USERPROFILE%\.sim`. On Windows, use a junction so no admin rights are needed:
-   ```powershell
-   New-Item -ItemType Junction -Path "$HOME\.sim" -Target "C:\path\to\sim"
-   ```
-3. Create a private data repo, for example `sim-data`, and clone it to a folder.
-4. In the data repo, start with these files:
-   - `rules.md`: a copy of `rules.example.md`, renamed.
-   - `memory.json`: empty.
-   - `feedback.jsonl`: empty.
-5. Set `SIM_DATA` to the data repo folder, for example:
-   ```powershell
-   [Environment]::SetEnvironmentVariable("SIM_DATA", "C:\path\to\sim-data", "User")
-   ```
-6. Run `python "$HOME/.sim/sim.py" status` to check the setup.
-7. In the framework clone, run this so each commit is compile-checked and pushed:
-   ```powershell
-   git config core.hooksPath .githooks
-   ```
+Each step shows PowerShell (Windows) and bash or zsh (Linux and macOS). The paths `~/code/sim` and `~/code/sim-data` are examples. Use any folders you like.
 
-## The data repo must stay private
+### 1. Clone the framework
 
-The data repo holds your corrections, your session history, and your rules. Those files describe how you work. Keep the data repo private, and do not put it in a project repo or a public repo.
+PowerShell:
 
-This framework repo holds no data. Do not add `memory.json`, `feedback.jsonl`, or `rules.md` to it. `.gitignore` blocks those names as a guard.
+```powershell
+git clone https://github.com/<your-github-user>/sim.git "$HOME\code\sim"
+```
+
+bash or zsh:
+
+```bash
+git clone https://github.com/<your-github-user>/sim.git ~/code/sim
+```
+
+### 2. Link the framework at `~/.sim`
+
+The protocol and the commands use `~/.sim`. The link must not exist yet.
+
+PowerShell (a junction needs no admin rights):
+
+```powershell
+New-Item -ItemType Junction -Path "$HOME\.sim" -Target "$HOME\code\sim"
+```
+
+bash or zsh:
+
+```bash
+ln -s ~/code/sim ~/.sim
+```
+
+### 3. Create the private data repo
+
+First, create an empty private repository named `sim-data` on GitHub.
+
+PowerShell:
+
+```powershell
+New-Item -ItemType Directory -Path "$HOME\code\sim-data" | Out-Null
+Set-Location "$HOME\code\sim-data"
+git init
+git branch -M main
+Copy-Item "$HOME\code\sim\rules.example.md" rules.md
+New-Item -ItemType File -Path memory.json, feedback.jsonl | Out-Null
+git add -A
+git commit -m "Start SIM data"
+git remote add origin https://github.com/<your-github-user>/sim-data.git
+git push -u origin main
+```
+
+bash or zsh:
+
+```bash
+mkdir -p ~/code/sim-data && cd ~/code/sim-data
+git init
+git branch -M main
+cp ~/code/sim/rules.example.md rules.md
+touch memory.json feedback.jsonl
+git add -A
+git commit -m "Start SIM data"
+git remote add origin https://github.com/<your-github-user>/sim-data.git
+git push -u origin main
+```
+
+The data repo must track `rules.md`, `memory.json`, and `feedback.jsonl`. Do not copy this repo's `.gitignore` into it.
+
+### 4. Set `SIM_DATA` to the data repo
+
+PowerShell sets the variable for your user account. Open a new terminal after you run it.
+
+```powershell
+[Environment]::SetEnvironmentVariable("SIM_DATA", "$HOME\code\sim-data", "User")
+```
+
+bash or zsh, for example `~/.bashrc` or `~/.zshrc`. Open a new terminal, or run `source` on the file.
+
+```bash
+echo 'export SIM_DATA="$HOME/code/sim-data"' >> ~/.bashrc
+```
+
+### 5. Enable the git hooks
+
+Run this in the framework clone. Skip it if you do not own the framework's `origin` remote. The `post-commit` hook pushes every commit to `origin`. If the push fails, the hook prints a warning and the commit stays local.
+
+PowerShell:
+
+```powershell
+Set-Location "$HOME\code\sim"
+git config core.hooksPath .githooks
+```
+
+bash or zsh:
+
+```bash
+cd ~/code/sim
+git config core.hooksPath .githooks
+```
+
+### 6. Check the setup
+
+PowerShell:
+
+```powershell
+python "$HOME/.sim/sim.py" status
+```
+
+bash or zsh:
+
+```bash
+python3 "$HOME/.sim/sim.py" status
+```
+
+A new setup prints `NO ROUND: no corrections since the last round.` and `rounds completed: 0`.
+
+## Connect your agent harness
+
+`install` copies two files into each folder listed in `SIM_INSTALL_DIR`:
+
+- `protocol.md` becomes `sim.md`.
+- `rules.md` becomes `sim-rules.md`.
+
+`start` runs `install`, and so does `deploy` unless you pass `--external`. The copies stay current. `install` copies a file only when its content changed.
+
+The harness must load both `sim.md` and `sim-rules.md` in every session. Reference both files from your harness's global instructions file. For example, add this to that file:
+
+```text
+Follow sim.md and sim-rules.md in the folder <your steering folder> in every session.
+```
+
+Set `SIM_INSTALL_DIR` to the folders your harness reads. Separate folders with `;` on Windows and `:` on Linux and macOS.
+
+PowerShell:
+
+```powershell
+[Environment]::SetEnvironmentVariable("SIM_INSTALL_DIR", "$HOME\harness-a\steering;$HOME\harness-b\rules", "User")
+```
+
+bash or zsh:
+
+```bash
+echo 'export SIM_INSTALL_DIR="$HOME/harness-a/steering:$HOME/harness-b/rules"' >> ~/.bashrc
+```
+
+Run `install` once to copy the files. The command is the same in both shells:
+
+```powershell
+python "$HOME/.sim/sim.py" install
+```
+
+```bash
+python "$HOME/.sim/sim.py" install
+```
+
+Each folder's parent must already exist. Otherwise `install` prints a warning and skips that folder.
+
+## Environment variables
+
+| Variable | Required | Default | Effect |
+|---|---|---|---|
+| `SIM_DATA` | Yes | None | Path to the data repo folder. It must exist. `sim.py` reads it on every run, including `--help`. |
+| `SIM_INSTALL_DIR` | No | `~/.kiro/steering`, only if `~/.kiro` exists | Folders that `install` copies into. Separate them with `;` on Windows and `:` elsewhere. If the variable is unset and `~/.kiro` is missing, nothing is copied. |
+| `SIM_IDLE_HOURS` | No | `12` | Hours of inactivity before a session counts as completed. Read as a number, so decimals work. |
+| `SIM_NO_GIT` | No | Unset | Any non-empty value skips the pull, commit, and push in the data repo. `SIM_NO_GIT=0` also counts as set. |
+| `SIM_NO_INSTALL` | No | Unset | Any non-empty value stops `install` from copying files. `start` and `deploy` skip the copy too. |
+
+## Commands
+
+Run each command with `python "$HOME/.sim/sim.py" <command>`. On Linux and macOS, use `python3`.
+
+### start
+
+Records a session, pulls the data repo, copies the files, and prints whether a round is due. Flags:
+
+- `--session ID`: session ID. If omitted, `sim.py` generates one such as `s-20260101T120000Z` and prints it.
+- `--model NAME`: model ID to store. Default `unknown`.
+- `--domain NAME`: project name to store. Default is the name of the current folder.
+
+```bash
+python "$HOME/.sim/sim.py" start --session sess-001 --model your-model-id
+```
+
+### correct
+
+Logs one owner correction. Flags, all required:
+
+- `--session ID`: the session in which the correction happened.
+- `--cause TEXT`: the root cause. Reuse a cause from `status` word for word when one fits.
+- `--text TEXT`: what the owner corrected.
+
+```bash
+python "$HOME/.sim/sim.py" correct --session sess-001 --cause "explanations are too dense" --text "Asked for a shorter answer"
+```
+
+### status
+
+Prints the pending edit, the round state, and every known root cause with its correction count. It takes no flags.
+
+```bash
+python "$HOME/.sim/sim.py" status
+```
+
+### show
+
+Prints the full memory as JSON, the current rule lines, and the status. It takes no flags.
+
+```bash
+python "$HOME/.sim/sim.py" show
+```
+
+### observe
+
+Measures the pending edit. Without `--held`, it prints the counts and records nothing. It fails until `WINDOW` completed sessions exist after the deployment. Flags:
+
+- `--held yes|no|partial`: whether the prediction held. Required to record the result.
+- `--regressed NAME [NAME ...]`: causes that got worse. Stored as given.
+- `--note TEXT`: a short note.
+
+```bash
+python "$HOME/.sim/sim.py" observe --held partial --note "Only one session matched the cause"
+```
+
+### deploy
+
+Applies one rule edit and records it. It fails if an earlier edit is still pending. Flags:
+
+- `--session ID` and `--model NAME`: the session that deployed the edit, and the model.
+- `--cause TEXT`: the root cause the edit targets.
+- `--op add|revise|remove`: the kind of edit.
+- `--rule TEXT`: the new rule line. Must be one non-empty line.
+- `--old TEXT`: the existing line to replace. Required with `revise`. It must match exactly.
+- `--rationale TEXT`: why you chose this edit.
+- `--predict TEXT`: which corrections the edit should stop.
+- `--domain NAME`: project name to store. Default is the name of the current folder.
+- `--external`: record an edit made outside `rules.md`. Nothing is written to `rules.md` or copied, and `--target` is required.
+- `--target TEXT`: where an external edit was made. Used only with `--external`.
+
+`add` fails if the rule is already present. `remove` and `revise` fail if the line is not in `rules.md`. The rules file must keep its two marker lines, `<!-- sim:rules:start -->` and `<!-- sim:rules:end -->`.
+
+```bash
+python "$HOME/.sim/sim.py" deploy --session sess-002 --model your-model-id --cause "explanations are too dense" --op add --rule "Explain in short sentences with one example." --rationale "Three corrections asked for plainer explanations" --predict "Corrections asking for plainer explanations"
+```
+
+### reject
+
+Records a round in which no edit was selected. It fails if an edit is pending. Flags:
+
+- `--session ID`: the session that ran the round.
+- `--note TEXT`: why no edit was selected.
+
+```bash
+python "$HOME/.sim/sim.py" reject --session sess-002 --note "No candidate beat the current rules"
+```
+
+### install
+
+Copies `protocol.md` and `rules.md` into each folder in `SIM_INSTALL_DIR`. It takes no flags. With `SIM_NO_INSTALL` set, it prints `installed` and copies nothing.
+
+```bash
+python "$HOME/.sim/sim.py" install
+```
+
+## Syncing across devices
+
+- `start` runs `git pull --ff-only` in the data repo first. If the pull fails, it prints a warning and uses the local files.
+- Each command that writes data commits and pushes it: `start` (when it records a new session), `correct`, `observe --held`, `deploy`, and `reject`. The commit runs `git add -A`, so the data repo should hold only SIM files.
+- If the push fails, `sim.py` prints a warning. The commit stays local. The next successful push sends it.
+- If the data folder is not a git repo, or `SIM_NO_GIT` is set, nothing is committed or pushed.
+
+## Privacy
+
+The data repo describes how you work. It holds your corrections, your session history, and your rules. Each event also records the project name (the folder name of the working directory). Keep the data repo private, and do not place it in a public repo.
+
+This repo holds no data. Its `.gitignore` blocks `memory.json`, `feedback.jsonl`, `rules.md`, and `sim-data/`, so data files do not get committed here by mistake.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
