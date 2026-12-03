@@ -12,6 +12,7 @@ session runs in is recorded as its domain (the working directory's name).
 
 Only the selected edit of a round is recorded. An edit is judged on WINDOW
 completed sessions after it was deployed, compared with WINDOW sessions before.
+A session is completed when its last event is older than SIM_IDLE_HOURS (default 12).
 """
 import argparse
 import json
@@ -19,7 +20,7 @@ import os
 import subprocess
 import sys
 import tempfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 WINDOW = 3
@@ -49,20 +50,32 @@ FEEDBACK = DATA / "feedback.jsonl"
 HARNESS = DATA / "rules.md"
 
 
+def install_targets():
+    """Folders named by SIM_INSTALL_DIR (os.pathsep-separated), or Kiro's steering folder when unset."""
+    raw = os.environ.get("SIM_INSTALL_DIR", "").strip()
+    if raw:
+        return [Path(p.strip()).expanduser() for p in raw.split(os.pathsep) if p.strip()]
+    return [STEERING] if STEERING.parent.exists() else []
+
+
 def install():
-    """Copy the protocol and rules into Kiro's global steering (symlinks need admin on Windows).
+    """Copy the protocol and rules into each install folder (symlinks need admin on Windows).
 
     The protocol comes from this framework folder. The rules come from SIM_DATA.
     """
-    if os.environ.get("SIM_NO_INSTALL") or not STEERING.parent.exists():
+    if os.environ.get("SIM_NO_INSTALL"):
         return
-    STEERING.mkdir(exist_ok=True)
-    for s, d in ((ROOT / "protocol.md", STEERING / "sim.md"), (HARNESS, STEERING / "sim-rules.md")):
-        if not s.exists():
+    for folder in install_targets():
+        if not folder.parent.exists():
+            print(f"warning: skipped {folder}: parent folder does not exist", file=sys.stderr)
             continue
-        text = s.read_text(encoding="utf-8")
-        if not d.exists() or d.read_text(encoding="utf-8") != text:
-            write_atomic(d, text)
+        folder.mkdir(exist_ok=True)
+        for s, d in ((ROOT / "protocol.md", folder / "sim.md"), (HARNESS, folder / "sim-rules.md")):
+            if not s.exists():
+                continue
+            text = s.read_text(encoding="utf-8")
+            if not d.exists() or d.read_text(encoding="utf-8") != text:
+                write_atomic(d, text)
 
 
 def now():
@@ -131,13 +144,23 @@ def session_starts(evts):
     return sorted(seen.items(), key=lambda kv: kv[1])
 
 
+def completed(evts):
+    """Session ids whose last event (session, correction or round) is older than the idle threshold."""
+    last = {}
+    for e in evts:
+        last[e["session"]] = e["ts"]
+    idle = float(os.environ.get("SIM_IDLE_HOURS") or 12)
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=idle)
+    return {s for s, ts in last.items() if datetime.fromisoformat(ts) < cutoff}
+
+
 def windows(evts, att):
     """Completed sessions before and after a deployment, excluding the deploying session."""
     starts = session_starts(evts)
-    current = starts[-1][0] if starts else None
+    done = completed(evts)
     t, dep = att["deployed_ts"], att["provenance"]["session"]
-    before = [s for s, ts in starts if ts < t and s != dep][-WINDOW:]
-    after = [s for s, ts in starts if ts > t and s not in (dep, current)][:WINDOW]
+    before = [s for s, ts in starts if ts < t and s != dep and s in done][-WINDOW:]
+    after = [s for s, ts in starts if ts > t and s != dep and s in done][:WINDOW]
     return before, after
 
 
@@ -332,7 +355,7 @@ def main():
     s.set_defaults(fn=cmd_correct)
 
     sub.add_parser("status").set_defaults(fn=cmd_status)
-    sub.add_parser("install", help="copy protocol and rules into ~/.kiro/steering").set_defaults(
+    sub.add_parser("install", help="copy protocol and rules into each SIM_INSTALL_DIR folder (default ~/.kiro/steering)").set_defaults(
         fn=lambda a: (install(), print("installed")))
     sub.add_parser("show", help="print the full memory and rules").set_defaults(fn=cmd_show)
 

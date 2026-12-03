@@ -7,7 +7,7 @@ This repo holds only the code and the templates. The memory and the rules live i
 ## What is in this repo
 
 - `sim.py`: the commands. It is the only writer of the data files.
-- `protocol.md`: the loop instructions the agent reads. `install` copies it to `~/.kiro/steering/sim.md`.
+- `protocol.md`: the loop instructions the agent reads. `install` copies it to each install folder as `sim.md`.
 - `rules.example.md`: the template for the rules file. It has no rules.
 
 ## Environment variable
@@ -17,7 +17,8 @@ This repo holds only the code and the templates. The memory and the rules live i
 Two optional switches:
 
 - `SIM_NO_GIT=1`: skip the git pull, commit, and push that run in the data repo.
-- `SIM_NO_INSTALL=1`: skip copying files into `~/.kiro/steering`.
+- `SIM_NO_INSTALL=1`: skip copying files into the install folders.
+- `SIM_INSTALL_DIR`: the folders `install` copies into, separated by `;` on Windows or `:` elsewhere. Unset means `~/.kiro/steering`. Each folder's parent must exist, or `sim.py` warns and skips it. Example: `$HOME\.kiro\steering;$HOME\.claude\sim`. `sim.py` only copies the files; the target harness must read `sim.md` and `sim-rules.md`, for example by referencing them from its global instructions file.
 
 ## Commands
 
@@ -30,7 +31,7 @@ Run them as `python "$HOME/.sim/sim.py" <command>`.
 - `observe`: measure the pending edit against the sessions before and after it.
 - `deploy`: apply one rule edit to `rules.md` and record it.
 - `reject`: record a round in which no edit was accepted.
-- `install`: copy `protocol.md` and `rules.md` into `~/.kiro/steering` as `sim.md` and `sim-rules.md`.
+- `install`: copy `protocol.md` and `rules.md` into each folder in `SIM_INSTALL_DIR` (default `~/.kiro/steering`) as `sim.md` and `sim-rules.md`.
 
 ## Setup
 
