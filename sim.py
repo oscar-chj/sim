@@ -44,10 +44,17 @@ def data_dir():
     return path.resolve()
 
 
-DATA = data_dir()
-MEMORY = DATA / "memory.json"
-FEEDBACK = DATA / "feedback.jsonl"
-HARNESS = DATA / "rules.md"
+DATA_FILES = ("rules.md", "memory.json", "feedback.jsonl")
+DATA = MEMORY = FEEDBACK = HARNESS = None
+
+
+def use_data():
+    """Set the data paths from SIM_DATA. main() calls this before every command except init."""
+    global DATA, MEMORY, FEEDBACK, HARNESS
+    DATA = data_dir()
+    MEMORY = DATA / "memory.json"
+    FEEDBACK = DATA / "feedback.jsonl"
+    HARNESS = DATA / "rules.md"
 
 
 def install_targets():
@@ -334,6 +341,128 @@ def cmd_reject(a):
     print("recorded round with no edit")
 
 
+def git_run(path, args):
+    """Run git in path. Unlike git(), this ignores SIM_NO_GIT because init always creates a repo."""
+    return subprocess.run(["git", "-C", str(path), *args], capture_output=True, text=True)
+
+
+def cmd_init(a):
+    path = Path(a.path).expanduser().resolve()
+    if path.exists() and not path.is_dir():
+        die(f"not a folder: {path}")
+    clash = [n for n in DATA_FILES if (path / n).exists()]
+    if clash:
+        die(f"refusing to overwrite; already exists in {path}: {', '.join(clash)}")
+    example = ROOT / "rules.example.md"
+    if not example.exists():
+        die(f"missing template: {example}")
+    path.mkdir(parents=True, exist_ok=True)
+    contents = {"rules.md": example.read_text(encoding="utf-8"), "memory.json": "", "feedback.jsonl": ""}
+    for name, text in contents.items():
+        try:
+            with open(path / name, "x", encoding="utf-8", newline="\n") as f:
+                f.write(text)
+        except FileExistsError:
+            die(f"refusing to overwrite; {name} appeared in {path} while writing")
+    print(f"created {path}: {', '.join(DATA_FILES)}")
+    if (path / ".git").exists():
+        print("note: this folder is already a git repo; the new files are not committed.")
+    else:
+        steps = [["init", "-q"], ["add", "--", *DATA_FILES], ["commit", "-q", "-m", "Start SIM data"]]
+        for args in steps:
+            r = git_run(path, args)
+            if r.returncode != 0:
+                die(f"git {args[0]} failed in {path}: {r.stderr.strip()}. "
+                    "The three files are written; fix git and commit them.")
+        print("created git repo with one commit")
+    print()
+    print("Next steps:")
+    if os.name == "nt":
+        print("1. Set SIM_DATA for your user account, then open a new terminal:")
+        print(f'   [Environment]::SetEnvironmentVariable("SIM_DATA", "{path}", "User")')
+    else:
+        print("1. Set SIM_DATA in your shell profile, then open a new terminal:")
+        print(f'   echo \'export SIM_DATA="{path}"\' >> ~/.bashrc   (zsh: ~/.zshrc)')
+    print("2. Create an empty PRIVATE repository on your git host, then push this repo to it:")
+    print(f'   git -C "{path}" remote add origin <private-repo-url>')
+    print(f'   git -C "{path}" push -u origin HEAD')
+
+
+def iso_week(ts):
+    year, week, _ = datetime.fromisoformat(ts).isocalendar()
+    return f"{year}-W{week:02d}"
+
+
+def all_attempts(m):
+    rows = [(entry, att) for entry in m["entries"] for att in entry["attempts"]]
+    return sorted(rows, key=lambda p: p[1]["round"])
+
+
+def week_table(evts, m):
+    """Per ISO week of session start: sessions, corrections of those sessions, and deploys."""
+    starts = session_starts(evts)
+    week_of = {sid: iso_week(ts) for sid, ts in starts}
+    weeks = {}
+
+    def row(w):
+        return weeks.setdefault(w, {"sessions": 0, "corrections": 0, "deploys": []})
+
+    for sid, _ in starts:
+        row(week_of[sid])["sessions"] += 1
+    for e in evts:
+        if e["type"] == "correction" and e["session"] in week_of:
+            row(week_of[e["session"]])["corrections"] += 1
+    for _, att in all_attempts(m):
+        row(iso_week(att["deployed_ts"]))["deploys"].append(f"r{att['round']}")
+    return weeks
+
+
+def print_week_table(evts, m):
+    print("by week (ISO week of session start)")
+    weeks = week_table(evts, m)
+    if not weeks:
+        print("  no sessions yet")
+        return
+    print(f"{'week':<10} {'sessions':>8} {'corrections':>11} {'per session':>11}  deploys")
+    for w in sorted(weeks):
+        r = weeks[w]
+        per = f"{r['corrections'] / r['sessions']:.2f}" if r["sessions"] else "-"
+        deploys = " ".join(r["deploys"]) or "-"
+        print(f"{w:<10} {r['sessions']:>8} {r['corrections']:>11} {per:>11}  {deploys}")
+
+
+def print_rules(evts, m):
+    print("rules, in round order")
+    attempts = all_attempts(m)
+    if not attempts:
+        print("  no edits deployed yet")
+        return
+    for entry, att in attempts:
+        mod = att["modification"]
+        rule = mod["rule"] if len(mod["rule"]) <= 80 else mod["rule"][:77] + "..."
+        before, after = windows(evts, att)
+        cb, tb = counts(evts, set(before), entry["root_cause"])
+        ca, ta = counts(evts, set(after), entry["root_cause"])
+        print(f"r{att['round']}  {mod['op']}  {rule}")
+        print(f"    root cause: {entry['root_cause']}")
+        print(f"    sessions: {len(before)} before, {len(after)} after")
+        print(f"    cause corrections: {cb} before, {ca} after")
+        print(f"    all corrections: {tb} before, {ta} after")
+        if att["observed"] is not None:
+            print(f"    judged: {att['observed'].get('prediction_held')}")
+        else:
+            print(f"    pending ({len(after)}/{WINDOW} completed sessions)")
+
+
+def cmd_report(a):
+    evts, m = events(), load_memory()
+    print_week_table(evts, m)
+    print()
+    print_rules(evts, m)
+    print()
+    print("note: fewer than 10 sessions on each side of a rule is too few to show an effect.")
+
+
 def main():
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -384,7 +513,15 @@ def main():
     s.add_argument("--note", default="")
     s.set_defaults(fn=cmd_reject)
 
+    s = sub.add_parser("init", help="create a data repo folder with the SIM files and a first commit")
+    s.add_argument("path", help="folder to create or use; must not already hold SIM files")
+    s.set_defaults(fn=cmd_init)
+
+    sub.add_parser("report", help="show weekly counts and whether each edit's prediction held").set_defaults(fn=cmd_report)
+
     a = p.parse_args()
+    if a.cmd != "init":
+        use_data()
     a.fn(a)
 
 

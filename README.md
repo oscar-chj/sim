@@ -4,6 +4,33 @@ sim is a framework for the Self-Improvement Memory loop from [arXiv 2611.18856](
 
 ## How it works
 
+```mermaid
+flowchart TD
+    S([Session starts]) --> ST["sim.py start<br/>pull data repo, copy rules into the harness"]
+    ST --> Q{ROUND DUE?}
+    Q -- no --> W[Agent works with the owner]
+    W -- owner corrects the agent --> C["sim.py correct<br/>log the mistake and its root cause"]
+    C --> W
+    Q -- "yes: new corrections" --> P["Agent reads memory,<br/>proposes 5 edits, picks at most 1"]
+    P -- picked one --> D["sim.py deploy<br/>write rule to rules.md, record a prediction"]
+    P -- none good enough --> R[sim.py reject]
+    D --> H["Rule is live in every harness<br/>from the next session"]
+    H --> X["3 completed sessions pass<br/>(idle for SIM_IDLE_HOURS)"]
+    Q -- "yes: pending edit has 3 sessions" --> O["sim.py observe<br/>corrections before vs after; did the prediction hold?"]
+    X -.-> Q
+    O --> P
+
+    subgraph data["Data repo (private, synced with git)"]
+        F[(feedback.jsonl<br/>sessions, corrections, rounds)]
+        M[(memory.json<br/>every edit and its result)]
+        RU[(rules.md<br/>the live rules)]
+    end
+    C -.-> F
+    D -.-> M
+    D -.-> RU
+    O -.-> M
+```
+
 1. **Correct.** The owner corrects the agent. The agent runs `correct` with a root cause, a short name for the mistake.
 2. **Round.** When corrections build up, `start` prints `ROUND DUE`. The agent reads the memory, proposes candidate edits, and selects at most one.
 3. **Deploy.** `deploy` writes the selected edit to `rules.md`, copies the rules into the install folders, and records the prediction. `reject` records a round with no edit instead.
@@ -71,35 +98,24 @@ ln -s ~/code/sim ~/.sim
 
 ### 3. Create the private data repo
 
-First, create an empty private repository named `sim-data` on GitHub.
+First, create an empty private repository named `sim-data` on GitHub. Then run `init`, which writes the SIM files, runs `git init`, and makes the first commit. It does not push.
 
 PowerShell:
 
 ```powershell
-New-Item -ItemType Directory -Path "$HOME\code\sim-data" | Out-Null
+python "$HOME/.sim/sim.py" init "$HOME\code\sim-data"
 Set-Location "$HOME\code\sim-data"
-git init
-git branch -M main
-Copy-Item "$HOME\code\sim\rules.example.md" rules.md
-New-Item -ItemType File -Path memory.json, feedback.jsonl | Out-Null
-git add -A
-git commit -m "Start SIM data"
 git remote add origin https://github.com/<your-github-user>/sim-data.git
-git push -u origin main
+git push -u origin HEAD
 ```
 
 bash or zsh:
 
 ```bash
-mkdir -p ~/code/sim-data && cd ~/code/sim-data
-git init
-git branch -M main
-cp ~/code/sim/rules.example.md rules.md
-touch memory.json feedback.jsonl
-git add -A
-git commit -m "Start SIM data"
+python3 "$HOME/.sim/sim.py" init ~/code/sim-data
+cd ~/code/sim-data
 git remote add origin https://github.com/<your-github-user>/sim-data.git
-git push -u origin main
+git push -u origin HEAD
 ```
 
 The data repo must track `rules.md`, `memory.json`, and `feedback.jsonl`. Do not copy this repo's `.gitignore` into it.
@@ -197,7 +213,7 @@ Each folder's parent must already exist. Otherwise `install` prints a warning an
 
 | Variable | Required | Default | Effect |
 |---|---|---|---|
-| `SIM_DATA` | Yes | None | Path to the data repo folder. It must exist. `sim.py` reads it on every run, including `--help`. |
+| `SIM_DATA` | Yes, for every command except `init` and `--help` | None | Path to the data repo folder. It must exist. |
 | `SIM_INSTALL_DIR` | No | `~/.kiro/steering`, only if `~/.kiro` exists | Folders that `install` copies into. Separate them with `;` on Windows and `:` elsewhere. If the variable is unset and `~/.kiro` is missing, nothing is copied. |
 | `SIM_IDLE_HOURS` | No | `12` | Hours of inactivity before a session counts as completed. Read as a number, so decimals work. |
 | `SIM_NO_GIT` | No | Unset | Any non-empty value skips the pull, commit, and push in the data repo. `SIM_NO_GIT=0` also counts as set. |
@@ -206,6 +222,16 @@ Each folder's parent must already exist. Otherwise `install` prints a warning an
 ## Commands
 
 Run each command with `python "$HOME/.sim/sim.py" <command>`. On Linux and macOS, use `python3`.
+
+### init
+
+Creates a data repo folder with `rules.md` (copied from `rules.example.md`), an empty `memory.json`, and an empty `feedback.jsonl`. If the folder is not already a git repo, it runs `git init` and makes one commit of the three files. It never pushes, and it does not read `SIM_NO_GIT`. It refuses to overwrite any of the three files. It works with `SIM_DATA` unset. Flags:
+
+- `path`: the folder to create or use. Required.
+
+```bash
+python "$HOME/.sim/sim.py" init "$HOME/code/sim-data"
+```
 
 ### start
 
@@ -245,6 +271,14 @@ Prints the full memory as JSON, the current rule lines, and the status. It takes
 
 ```bash
 python "$HOME/.sim/sim.py" show
+```
+
+### report
+
+Read-only. It runs no git command, copies no files, and writes nothing. It prints two sections. The first gives, for each ISO week of session start, the session count, the corrections in those sessions, and the rounds deployed that week (`r2`, for example). The second gives each deployed edit in round order: its sessions and corrections in the windows before and after it, and whether its prediction held, or that it is still pending. It takes no flags.
+
+```bash
+python "$HOME/.sim/sim.py" report
 ```
 
 ### observe
