@@ -1,0 +1,16 @@
+#!/bin/sh
+# Compile-check sim.py before each commit.
+
+if command -v python >/dev/null 2>&1; then
+  PY=python
+elif command -v python3 >/dev/null 2>&1; then
+  PY=python3
+else
+  echo "pre-commit: neither python nor python3 is on PATH" >&2
+  exit 1
+fi
+
+if ! "$PY" -m py_compile sim.py; then
+  echo "pre-commit: sim.py does not compile" >&2
+  exit 1
+fi

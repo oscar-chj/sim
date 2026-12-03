@@ -50,6 +50,10 @@ Run them as `python "$HOME/.sim/sim.py" <command>`.
    [Environment]::SetEnvironmentVariable("SIM_DATA", "C:\path\to\sim-data", "User")
    ```
 6. Run `python "$HOME/.sim/sim.py" status` to check the setup.
+7. In the framework clone, run this so each commit is compile-checked and pushed:
+   ```powershell
+   git config core.hooksPath .githooks
+   ```
 
 ## The data repo must stay private
 

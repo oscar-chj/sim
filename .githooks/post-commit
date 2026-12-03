@@ -1,0 +1,7 @@
+#!/bin/sh
+# Push each commit to origin. A failed push must never fail the commit.
+
+if ! git push -q; then
+  echo "post-commit: push failed; commit is local only" >&2
+fi
+exit 0
